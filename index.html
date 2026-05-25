@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini Bomb Maze</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at top, #263445, #0d1117 70%);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #fff;
+      overflow: hidden;
+    }
+    .wrap {
+      display: grid;
+      gap: 14px;
+      justify-items: center;
+    }
+    .hud {
+      width: 672px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 16px;
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 16px;
+      background: rgba(255,255,255,.08);
+      box-shadow: 0 16px 40px rgba(0,0,0,.35);
+      backdrop-filter: blur(10px);
+    }
+    .title { font-weight: 800; letter-spacing: .04em; }
+    .hint { opacity: .82; font-size: 14px; }
+    canvas {
+      border-radius: 18px;
+      background: #111827;
+      box-shadow: 0 24px 70px rgba(0,0,0,.55);
+      image-rendering: pixelated;
+    }
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,.58);
+      text-align: center;
+    }
+    .overlay.show { display: flex; }
+    .panel {
+      min-width: 340px;
+      padding: 28px;
+      border-radius: 22px;
+      background: rgba(17,24,39,.94);
+      border: 1px solid rgba(255,255,255,.18);
+      box-shadow: 0 24px 80px rgba(0,0,0,.6);
+    }
+    .panel h1 { margin: 0 0 10px; font-size: 30px; }
+    .panel p { margin: 0 0 18px; opacity: .84; }
+    button {
+      border: 0;
+      border-radius: 999px;
+      padding: 12px 20px;
+      font-weight: 800;
+      cursor: pointer;
+      color: #111827;
+      background: linear-gradient(135deg, #fbbf24, #fb7185);
+      box-shadow: 0 10px 25px rgba(251, 191, 36, .25);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div>
+        <div class="title">MINI BOMB MAZE</div>
+        <div class="hint">矢印/WASDで移動・Spaceで爆弾・Rでリスタート</div>
+      </div>
+      <div id="status">敵: 3</div>
+    </div>
+    <canvas id="game" width="672" height="480"></canvas>
+  </div>
+
+  <div id="overlay" class="overlay">
+    <div class="panel">
+      <h1 id="resultTitle">Game Over</h1>
+      <p id="resultText">Rキーかボタンでリスタート</p>
+      <button onclick="restart()">もう一度遊ぶ</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const overlay = document.getElementById('overlay');
+    const resultTitle = document.getElementById('resultTitle');
+    const resultText = document.getElementById('resultText');
+
+    const TILE = 32;
+    const COLS = canvas.width / TILE;
+    const ROWS = canvas.height / TILE;
+    const PLAYER_PAD = 4;
+    const ENEMY_PAD = 5;
+
+    const keys = new Set();
+    let map, player, enemies, bombs, flames, particles, gameState, lastTime;
+    let bombCooldown = 0;
+
+    const baseMap = [
+      '#####################',
+      '#P....x...x...x....E#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#..x...x...x...x....#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#....x...x...x...x..#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#..x...x...x...x....#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#....x...x...x...x..#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#..x...E...x...E....#',
+      '#.#.#.#.#.#.#.#.#.#.#',
+      '#...................#',
+      '#####################'
+    ];
+
+    function restart() {
+      map = baseMap.map(row => row.split(''));
+      enemies = [];
+      bombs = [];
+      flames = [];
+      particles = [];
+      gameState = 'playing';
+      overlay.classList.remove('show');
+      bombCooldown = 0;
+
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (map[y][x] === 'P') {
+            player = makeGridActor(x, y, PLAYER_PAD, 24, 0.13, '#60a5fa');
+            map[y][x] = '.';
+          }
+          if (map[y][x] === 'E') {
+            const enemy = makeGridActor(x, y, ENEMY_PAD, 22, 0.22, '#fb7185');
+            enemy.wait = Math.random() * 0.4;
+            enemy.dir = randomDir();
+            enemies.push(enemy);
+            map[y][x] = '.';
+          }
+        }
+      }
+      updateStatus();
+    }
+
+    function makeGridActor(tx, ty, pad, size, moveDuration, color) {
+      return {
+        tx, ty,
+        fromTx: tx, fromTy: ty,
+        toTx: tx, toTy: ty,
+        x: tx * TILE + pad,
+        y: ty * TILE + pad,
+        pad,
+        w: size,
+        h: size,
+        moveDuration,
+        moveTimer: 0,
+        moving: false,
+        dir: [0, 0],
+        color
+      };
+    }
+
+    function randomDir() {
+      return [[1,0],[-1,0],[0,1],[0,-1]][Math.floor(Math.random() * 4)];
+    }
+
+    function tileBlockedForActor(tx, ty, ignoreBombOnOwnTile = null) {
+      if (tx < 0 || ty < 0 || tx >= COLS || ty >= ROWS) return true;
+      if (map[ty][tx] === '#' || map[ty][tx] === 'x') return true;
+      return bombs.some(b => b.tx === tx && b.ty === ty && !(ignoreBombOnOwnTile && b.tx === ignoreBombOnOwnTile.tx && b.ty === ignoreBombOnOwnTile.ty));
+    }
+
+    function startTileMove(actor, dx, dy, ignoreBombOnOwnTile = null) {
+      if (actor.moving || (dx === 0 && dy === 0)) return false;
+      const nextTx = actor.tx + dx;
+      const nextTy = actor.ty + dy;
+      if (tileBlockedForActor(nextTx, nextTy, ignoreBombOnOwnTile)) return false;
+
+      actor.fromTx = actor.tx;
+      actor.fromTy = actor.ty;
+      actor.toTx = nextTx;
+      actor.toTy = nextTy;
+      actor.tx = nextTx;
+      actor.ty = nextTy;
+      actor.moveTimer = 0;
+      actor.moving = true;
+      actor.dir = [dx, dy];
+      return true;
+    }
+
+    function updateTileActor(actor, dt) {
+      if (!actor.moving) {
+        actor.x = actor.tx * TILE + actor.pad;
+        actor.y = actor.ty * TILE + actor.pad;
+        return;
+      }
+
+      actor.moveTimer += dt;
+      const t = Math.min(1, actor.moveTimer / actor.moveDuration);
+      const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      actor.x = lerp(actor.fromTx * TILE + actor.pad, actor.toTx * TILE + actor.pad, eased);
+      actor.y = lerp(actor.fromTy * TILE + actor.pad, actor.toTy * TILE + actor.pad, eased);
+
+      if (t >= 1) {
+        actor.moving = false;
+        actor.x = actor.tx * TILE + actor.pad;
+        actor.y = actor.ty * TILE + actor.pad;
+      }
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function desiredPlayerDir() {
+      // ボンバーマン風に、斜め移動はさせず1マスずつ移動する。
+      if (keys.has('ArrowLeft') || keys.has('a')) return [-1, 0];
+      if (keys.has('ArrowRight') || keys.has('d')) return [1, 0];
+      if (keys.has('ArrowUp') || keys.has('w')) return [0, -1];
+      if (keys.has('ArrowDown') || keys.has('s')) return [0, 1];
+      return [0, 0];
+    }
+
+    function placeBomb() {
+      if (bombCooldown > 0 || gameState !== 'playing') return;
+      const tx = player.tx;
+      const ty = player.ty;
+      if (bombs.some(b => b.tx === tx && b.ty === ty)) return;
+      bombs.push({ tx, ty, timer: 2.1, range: 2, pulse: 0 });
+      bombCooldown = .25;
+    }
+
+    function explodeBomb(bomb) {
+      bombs = bombs.filter(b => b !== bomb);
+      addFlame(bomb.tx, bomb.ty);
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+      for (const [dx, dy] of dirs) {
+        for (let r = 1; r <= bomb.range; r++) {
+          const tx = bomb.tx + dx * r;
+          const ty = bomb.ty + dy * r;
+          if (map[ty]?.[tx] === '#') break;
+          addFlame(tx, ty);
+          if (map[ty]?.[tx] === 'x') {
+            map[ty][tx] = '.';
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < 18; i++) {
+        particles.push({
+          x: bomb.tx * TILE + TILE / 2,
+          y: bomb.ty * TILE + TILE / 2,
+          vx: (Math.random() - .5) * 210,
+          vy: (Math.random() - .5) * 210,
+          life: .45
+        });
+      }
+    }
+
+    function addFlame(tx, ty) {
+      flames.push({ tx, ty, timer: .42 });
+    }
+
+    function actorTiles(actor) {
+      if (!actor.moving) return [{ tx: actor.tx, ty: actor.ty }];
+      return [
+        { tx: actor.fromTx, ty: actor.fromTy },
+        { tx: actor.toTx, ty: actor.toTy }
+      ];
+    }
+
+    function flameHits(actor) {
+      return actorTiles(actor).some(t => flames.some(f => f.tx === t.tx && f.ty === t.ty));
+    }
+
+    function update(dt) {
+      if (gameState !== 'playing') return;
+      bombCooldown = Math.max(0, bombCooldown - dt);
+
+      if (!player.moving) {
+        const [dx, dy] = desiredPlayerDir();
+        startTileMove(player, dx, dy, { tx: player.tx, ty: player.ty });
+      }
+      updateTileActor(player, dt);
+
+      bombs.forEach(b => {
+        b.timer -= dt;
+        b.pulse += dt * 8;
+      });
+      bombs.filter(b => b.timer <= 0).forEach(explodeBomb);
+
+      flames.forEach(f => f.timer -= dt);
+      flames = flames.filter(f => f.timer > 0);
+
+      enemies.forEach(e => {
+        e.wait -= dt;
+        if (!e.moving && e.wait <= 0) {
+          if (!startTileMove(e, e.dir[0], e.dir[1])) {
+            e.dir = randomDir();
+          }
+          e.wait = 0.05 + Math.random() * 0.22;
+        }
+        updateTileActor(e, dt);
+      });
+
+      particles.forEach(p => {
+        p.life -= dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= .94;
+        p.vy *= .94;
+      });
+      particles = particles.filter(p => p.life > 0);
+
+      enemies = enemies.filter(e => !flameHits(e));
+      updateStatus();
+
+      if (flameHits(player) || enemies.some(e => actorsOverlap(player, e))) endGame(false);
+      if (enemies.length === 0) endGame(true);
+    }
+
+    function actorsOverlap(a, b) {
+      return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function endGame(win) {
+      gameState = win ? 'win' : 'lose';
+      resultTitle.textContent = win ? 'CLEAR!' : 'GAME OVER';
+      resultText.textContent = win ? 'すべての敵を倒しました' : '爆風か敵に当たりました';
+      overlay.classList.add('show');
+    }
+
+    function updateStatus() {
+      statusEl.textContent = `敵: ${enemies.length}`;
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawGrid();
+      drawMap();
+      bombs.forEach(drawBomb);
+      flames.forEach(drawFlame);
+      particles.forEach(drawParticle);
+      enemies.forEach(drawEnemy);
+      drawPlayer();
+    }
+
+    function drawGrid() {
+      ctx.fillStyle = '#172033';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = 'rgba(255,255,255,.035)';
+      for (let x = 0; x <= COLS; x++) {
+        ctx.beginPath(); ctx.moveTo(x * TILE, 0); ctx.lineTo(x * TILE, canvas.height); ctx.stroke();
+      }
+      for (let y = 0; y <= ROWS; y++) {
+        ctx.beginPath(); ctx.moveTo(0, y * TILE); ctx.lineTo(canvas.width, y * TILE); ctx.stroke();
+      }
+    }
+
+    function drawMap() {
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const tile = map[y][x];
+          if (tile === '#') {
+            roundedRect(x*TILE+3, y*TILE+3, TILE-6, TILE-6, 7, '#334155');
+            roundedRect(x*TILE+7, y*TILE+7, TILE-14, TILE-14, 5, '#475569');
+          }
+          if (tile === 'x') {
+            roundedRect(x*TILE+4, y*TILE+4, TILE-8, TILE-8, 6, '#92400e');
+            ctx.fillStyle = 'rgba(255,255,255,.12)';
+            ctx.fillRect(x*TILE+8, y*TILE+10, TILE-16, 3);
+            ctx.fillRect(x*TILE+8, y*TILE+19, TILE-16, 3);
+          }
+        }
+      }
+    }
+
+    function roundedRect(x, y, w, h, r, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fill();
+    }
+
+    function drawPlayer() {
+      roundedRect(player.x, player.y, player.w, player.h, 8, '#60a5fa');
+      ctx.fillStyle = '#dbeafe';
+      ctx.fillRect(player.x + 7, player.y + 7, 4, 4);
+      ctx.fillRect(player.x + 15, player.y + 7, 4, 4);
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(player.x + 8, player.y + 16, 10, 3);
+    }
+
+    function drawEnemy(e) {
+      roundedRect(e.x, e.y, e.w, e.h, 8, '#fb7185');
+      ctx.fillStyle = '#fff1f2';
+      ctx.fillRect(e.x + 6, e.y + 7, 4, 4);
+      ctx.fillRect(e.x + 14, e.y + 7, 4, 4);
+      ctx.fillStyle = '#881337';
+      ctx.fillRect(e.x + 7, e.y + 15, 9, 3);
+    }
+
+    function drawBomb(b) {
+      const cx = b.tx * TILE + TILE / 2;
+      const cy = b.ty * TILE + TILE / 2;
+      const scale = 1 + Math.sin(b.pulse) * .07;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = '#020617';
+      ctx.beginPath(); ctx.arc(0, 2, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(1, -2, 5, Math.PI, Math.PI * 1.55); ctx.stroke();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(8, -10, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    function drawFlame(f) {
+      const a = Math.max(0, f.timer / .42);
+      const x = f.tx * TILE;
+      const y = f.ty * TILE;
+      ctx.fillStyle = `rgba(251, 191, 36, ${0.75 * a})`;
+      ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+      ctx.fillStyle = `rgba(239, 68, 68, ${0.65 * a})`;
+      ctx.beginPath(); ctx.arc(x + TILE/2, y + TILE/2, 11 + 7*(1-a), 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.9 * a})`;
+      ctx.beginPath(); ctx.arc(x + TILE/2, y + TILE/2, 6, 0, Math.PI*2); ctx.fill();
+    }
+
+    function drawParticle(p) {
+      ctx.fillStyle = `rgba(251, 191, 36, ${p.life / .45})`;
+      ctx.fillRect(p.x, p.y, 4, 4);
+    }
+
+    function loop(ts) {
+      const dt = Math.min(.033, (ts - lastTime) / 1000 || 0);
+      lastTime = ts;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener('keydown', e => {
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      keys.add(k);
+      if (e.code === 'Space') { e.preventDefault(); placeBomb(); }
+      if (k === 'r') restart();
+    });
+    window.addEventListener('keyup', e => {
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      keys.delete(k);
+    });
+
+    restart();
+    requestAnimationFrame(t => { lastTime = t; loop(t); });
+  </script>
+</body>
+</html>
