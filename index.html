@@ -9,6 +9,7 @@
     body {
       margin: 0;
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -16,31 +17,103 @@
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       color: #fff;
       overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
     .wrap {
+      width: min(100vw, 720px);
+      min-height: 100dvh;
       display: grid;
-      gap: 14px;
+      grid-template-rows: auto auto 1fr;
+      gap: 10px;
       justify-items: center;
+      align-content: center;
+      padding: 10px;
     }
     .hud {
-      width: 672px;
+      width: min(672px, 100%);
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 12px 16px;
+      gap: 10px;
+      padding: 10px 12px;
       border: 1px solid rgba(255,255,255,.15);
       border-radius: 16px;
       background: rgba(255,255,255,.08);
       box-shadow: 0 16px 40px rgba(0,0,0,.35);
       backdrop-filter: blur(10px);
+      font-size: 14px;
     }
     .title { font-weight: 800; letter-spacing: .04em; }
     .hint { opacity: .82; font-size: 14px; }
     canvas {
+      width: min(672px, 100%);
+      height: auto;
+      max-height: calc(100dvh - 240px);
       border-radius: 18px;
       background: #111827;
       box-shadow: 0 24px 70px rgba(0,0,0,.55);
       image-rendering: pixelated;
+      touch-action: none;
+    }
+    .touch-controls {
+      width: min(672px, 100%);
+      display: none;
+      grid-template-columns: 132px 1fr 132px;
+      align-items: center;
+      gap: 14px;
+      padding-top: 4px;
+    }
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 44px);
+      grid-template-rows: repeat(3, 44px);
+      gap: 3px;
+    }
+    .touch-btn {
+      width: 44px;
+      height: 44px;
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 14px;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      background: rgba(255,255,255,.12);
+      box-shadow: 0 8px 20px rgba(0,0,0,.28);
+      font-weight: 900;
+      font-size: 18px;
+      touch-action: none;
+    }
+    .touch-btn:active, .touch-btn.pressed {
+      transform: translateY(1px) scale(.97);
+      background: rgba(96,165,250,.35);
+    }
+    .bomb-btn {
+      justify-self: end;
+      width: 86px;
+      height: 86px;
+      border-radius: 999px;
+      font-size: 28px;
+      background: linear-gradient(135deg, #f97316, #ef4444);
+    }
+    .restart-btn {
+      justify-self: center;
+      width: auto;
+      min-width: 72px;
+      height: 42px;
+      padding: 0 16px;
+      font-size: 14px;
+      border-radius: 999px;
+    }
+    @media (max-width: 760px), (pointer: coarse) {
+      body { align-items: stretch; }
+      .wrap { align-content: start; }
+      .hud { font-size: 12px; }
+      .hint { display: none; }
+      canvas { max-height: calc(100dvh - 190px); }
+      .touch-controls { display: grid; }
+      .panel { min-width: min(340px, calc(100vw - 32px)); }
     }
     .overlay {
       position: fixed;
@@ -84,6 +157,15 @@
       <div id="status">敵: 3</div>
     </div>
     <canvas id="game" width="672" height="480"></canvas>
+    <div class="touch-controls" aria-label="スマホ操作">
+      <div class="dpad">
+        <div></div><div class="touch-btn" data-key="ArrowUp">▲</div><div></div>
+        <div class="touch-btn" data-key="ArrowLeft">◀</div><div></div><div class="touch-btn" data-key="ArrowRight">▶</div>
+        <div></div><div class="touch-btn" data-key="ArrowDown">▼</div><div></div>
+      </div>
+      <div class="touch-btn restart-btn" data-action="restart">R</div>
+      <div class="touch-btn bomb-btn" data-action="bomb">💣</div>
+    </div>
   </div>
 
   <div id="overlay" class="overlay">
@@ -107,10 +189,14 @@
     const ROWS = canvas.height / TILE;
     const PLAYER_PAD = 4;
     const ENEMY_PAD = 5;
+    const MAX_POWER = 6;
+    const MAX_SPEED_LEVEL = 5;
 
     const keys = new Set();
-    let map, player, enemies, bombs, flames, particles, gameState, lastTime;
+    let map, player, enemies, bombs, flames, particles, items, gameState, lastTime;
     let bombCooldown = 0;
+    let level = 1;
+    let clearedTimer = 0;
 
     const baseMap = [
       '#####################',
@@ -130,32 +216,79 @@
       '#####################'
     ];
 
-    function restart() {
-      map = baseMap.map(row => row.split(''));
+    function restart(resetLevel = true) {
+      if (resetLevel) level = 1;
+      startLevel(level);
+    }
+
+    function startLevel(nextLevel) {
+      level = nextLevel;
+      map = buildLevelMap(level);
       enemies = [];
       bombs = [];
       flames = [];
       particles = [];
+      items = [];
       gameState = 'playing';
       overlay.classList.remove('show');
       bombCooldown = 0;
+      clearedTimer = 0;
 
       for (let y = 0; y < ROWS; y++) {
         for (let x = 0; x < COLS; x++) {
           if (map[y][x] === 'P') {
-            player = makeGridActor(x, y, PLAYER_PAD, 24, 0.13, '#60a5fa');
+            player = makeGridActor(x, y, PLAYER_PAD, 24, Math.max(0.07, 0.14 - level * 0.004), '#60a5fa');
+            player.power = 2;
+            player.speedLevel = 0;
             map[y][x] = '.';
           }
           if (map[y][x] === 'E') {
-            const enemy = makeGridActor(x, y, ENEMY_PAD, 22, 0.22, '#fb7185');
-            enemy.wait = Math.random() * 0.4;
-            enemy.dir = randomDir();
-            enemies.push(enemy);
+            addEnemy(x, y);
             map[y][x] = '.';
           }
         }
       }
+      addExtraEnemies(level);
       updateStatus();
+    }
+
+    function buildLevelMap(levelNumber) {
+      const newMap = baseMap.map(row => row.split(''));
+      const extraWallRate = Math.min(0.34, 0.08 + levelNumber * 0.025);
+      for (let y = 1; y < ROWS - 1; y++) {
+        for (let x = 1; x < COLS - 1; x++) {
+          if (newMap[y][x] !== '.') continue;
+          if (isSafeStartArea(x, y)) continue;
+          if (Math.random() < extraWallRate) newMap[y][x] = 'x';
+        }
+      }
+      return newMap;
+    }
+
+    function isSafeStartArea(x, y) {
+      return (x <= 3 && y <= 3) || (x === 19 && y === 1) || (x === 7 && y === 11) || (x === 15 && y === 11);
+    }
+
+    function addExtraEnemies(levelNumber) {
+      const targetCount = Math.min(9, 3 + Math.floor((levelNumber - 1) * 1.25));
+      let attempts = 0;
+      while (enemies.length < targetCount && attempts < 400) {
+        attempts++;
+        const x = 1 + Math.floor(Math.random() * (COLS - 2));
+        const y = 1 + Math.floor(Math.random() * (ROWS - 2));
+        if (map[y][x] !== '.') continue;
+        if (isSafeStartArea(x, y)) continue;
+        if (enemies.some(e => e.tx === x && e.ty === y)) continue;
+        addEnemy(x, y);
+      }
+    }
+
+    function addEnemy(x, y) {
+      const enemySpeed = Math.max(0.11, 0.24 - level * 0.012);
+      const enemy = makeGridActor(x, y, ENEMY_PAD, 22, enemySpeed, '#fb7185');
+      enemy.wait = Math.random() * 0.35;
+      enemy.dir = randomDir();
+      enemies.push(enemy);
     }
 
     function makeGridActor(tx, ty, pad, size, moveDuration, color) {
@@ -229,7 +362,6 @@
     }
 
     function desiredPlayerDir() {
-      // ボンバーマン風に、斜め移動はさせず1マスずつ移動する。
       if (keys.has('ArrowLeft') || keys.has('a')) return [-1, 0];
       if (keys.has('ArrowRight') || keys.has('d')) return [1, 0];
       if (keys.has('ArrowUp') || keys.has('w')) return [0, -1];
@@ -242,7 +374,7 @@
       const tx = player.tx;
       const ty = player.ty;
       if (bombs.some(b => b.tx === tx && b.ty === ty)) return;
-      bombs.push({ tx, ty, timer: 2.1, range: 2, pulse: 0 });
+      bombs.push({ tx, ty, timer: 2.1, range: player.power, pulse: 0 });
       bombCooldown = .25;
     }
 
@@ -258,6 +390,7 @@
           addFlame(tx, ty);
           if (map[ty]?.[tx] === 'x') {
             map[ty][tx] = '.';
+            maybeDropItem(tx, ty);
             break;
           }
         }
@@ -271,6 +404,13 @@
           life: .45
         });
       }
+    }
+
+    function maybeDropItem(tx, ty) {
+      const dropRate = 0.34;
+      if (Math.random() > dropRate) return;
+      const type = Math.random() < 0.5 ? 'speed' : 'power';
+      items.push({ tx, ty, type, pulse: Math.random() * Math.PI * 2 });
     }
 
     function addFlame(tx, ty) {
@@ -289,7 +429,42 @@
       return actorTiles(actor).some(t => flames.some(f => f.tx === t.tx && f.ty === t.ty));
     }
 
+    function collectItems() {
+      const before = items.length;
+      items = items.filter(item => {
+        if (item.tx !== player.tx || item.ty !== player.ty) return true;
+        if (item.type === 'speed') {
+          player.speedLevel = Math.min(MAX_SPEED_LEVEL, player.speedLevel + 1);
+          player.moveDuration = Math.max(0.06, player.moveDuration - 0.015);
+        }
+        if (item.type === 'power') {
+          player.power = Math.min(MAX_POWER, player.power + 1);
+        }
+        burstItemParticles(item);
+        return false;
+      });
+      if (items.length !== before) updateStatus();
+    }
+
+    function burstItemParticles(item) {
+      for (let i = 0; i < 10; i++) {
+        particles.push({
+          x: item.tx * TILE + TILE / 2,
+          y: item.ty * TILE + TILE / 2,
+          vx: (Math.random() - .5) * 160,
+          vy: (Math.random() - .5) * 160,
+          life: .35,
+          itemColor: item.type === 'speed' ? '96, 165, 250' : '250, 204, 21'
+        });
+      }
+    }
+
     function update(dt) {
+      if (gameState === 'cleared') {
+        clearedTimer -= dt;
+        if (clearedTimer <= 0) startLevel(level + 1);
+        return;
+      }
       if (gameState !== 'playing') return;
       bombCooldown = Math.max(0, bombCooldown - dt);
 
@@ -298,6 +473,7 @@
         startTileMove(player, dx, dy, { tx: player.tx, ty: player.ty });
       }
       updateTileActor(player, dt);
+      collectItems();
 
       bombs.forEach(b => {
         b.timer -= dt;
@@ -307,6 +483,7 @@
 
       flames.forEach(f => f.timer -= dt);
       flames = flames.filter(f => f.timer > 0);
+      items.forEach(item => item.pulse += dt * 5);
 
       enemies.forEach(e => {
         e.wait -= dt;
@@ -314,7 +491,7 @@
           if (!startTileMove(e, e.dir[0], e.dir[1])) {
             e.dir = randomDir();
           }
-          e.wait = 0.05 + Math.random() * 0.22;
+          e.wait = 0.04 + Math.random() * Math.max(0.08, 0.24 - level * 0.01);
         }
         updateTileActor(e, dt);
       });
@@ -332,7 +509,15 @@
       updateStatus();
 
       if (flameHits(player) || enemies.some(e => actorsOverlap(player, e))) endGame(false);
-      if (enemies.length === 0) endGame(true);
+      if (enemies.length === 0) clearLevel();
+    }
+
+    function clearLevel() {
+      gameState = 'cleared';
+      clearedTimer = 1.4;
+      resultTitle.textContent = `STAGE ${level} CLEAR!`;
+      resultText.textContent = `次はステージ ${level + 1}。敵が増えて速くなります。`;
+      overlay.classList.add('show');
     }
 
     function actorsOverlap(a, b) {
@@ -340,20 +525,21 @@
     }
 
     function endGame(win) {
-      gameState = win ? 'win' : 'lose';
-      resultTitle.textContent = win ? 'CLEAR!' : 'GAME OVER';
-      resultText.textContent = win ? 'すべての敵を倒しました' : '爆風か敵に当たりました';
+      gameState = win ? 'cleared' : 'lose';
+      resultTitle.textContent = win ? `STAGE ${level} CLEAR!` : 'GAME OVER';
+      resultText.textContent = win ? `次はステージ ${level + 1}` : '爆風か敵に当たりました';
       overlay.classList.add('show');
     }
 
     function updateStatus() {
-      statusEl.textContent = `敵: ${enemies.length}`;
+      statusEl.textContent = `STAGE ${level} / 敵: ${enemies.length} / 火力: ${player?.power ?? 2} / 速度: ${player?.speedLevel ?? 0}`;
     }
 
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       drawGrid();
       drawMap();
+      items.forEach(drawItem);
       bombs.forEach(drawBomb);
       flames.forEach(drawFlame);
       particles.forEach(drawParticle);
@@ -416,6 +602,37 @@
       ctx.fillRect(e.x + 7, e.y + 15, 9, 3);
     }
 
+    function drawItem(item) {
+      const cx = item.tx * TILE + TILE / 2;
+      const cy = item.ty * TILE + TILE / 2;
+      const bob = Math.sin(item.pulse) * 2;
+      ctx.save();
+      ctx.translate(cx, cy + bob);
+      if (item.type === 'speed') {
+        ctx.fillStyle = '#60a5fa';
+        ctx.beginPath();
+        ctx.moveTo(-9, 8);
+        ctx.lineTo(-2, -9);
+        ctx.lineTo(3, -2);
+        ctx.lineTo(9, -8);
+        ctx.lineTo(3, 9);
+        ctx.lineTo(-2, 2);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#facc15';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7c2d12';
+        ctx.font = 'bold 16px system-ui';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('火', 0, 1);
+      }
+      ctx.restore();
+    }
+
     function drawBomb(b) {
       const cx = b.tx * TILE + TILE / 2;
       const cy = b.ty * TILE + TILE / 2;
@@ -445,7 +662,8 @@
     }
 
     function drawParticle(p) {
-      ctx.fillStyle = `rgba(251, 191, 36, ${p.life / .45})`;
+      const color = p.itemColor || '251, 191, 36';
+      ctx.fillStyle = `rgba(${color}, ${p.life / .45})`;
       ctx.fillRect(p.x, p.y, 4, 4);
     }
 
@@ -461,14 +679,43 @@
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       keys.add(k);
       if (e.code === 'Space') { e.preventDefault(); placeBomb(); }
-      if (k === 'r') restart();
+      if (k === 'r') restart(true);
     });
     window.addEventListener('keyup', e => {
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       keys.delete(k);
     });
 
-    restart();
+    function bindTouchControls() {
+      document.querySelectorAll('.touch-btn').forEach(btn => {
+        const key = btn.dataset.key;
+        const action = btn.dataset.action;
+
+        const press = e => {
+          e.preventDefault();
+          btn.classList.add('pressed');
+          if (key) keys.add(key);
+          if (action === 'bomb') placeBomb();
+          if (action === 'restart') restart(true);
+        };
+
+        const release = e => {
+          e.preventDefault();
+          btn.classList.remove('pressed');
+          if (key) keys.delete(key);
+        };
+
+        btn.addEventListener('pointerdown', press);
+        btn.addEventListener('pointerup', release);
+        btn.addEventListener('pointercancel', release);
+        btn.addEventListener('pointerleave', release);
+      });
+    }
+
+    window.addEventListener('blur', () => keys.clear());
+
+    bindTouchControls();
+    restart(true);
     requestAnimationFrame(t => { lastTime = t; loop(t); });
   </script>
 </body>
